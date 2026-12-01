@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, Download, Printer, Share2 } from 'lucide-react';
 import { useData } from '@/lib/data';
@@ -238,17 +238,24 @@ function Impressao() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const params = useSearchParams();
-  const { carregando, nomeOficina } = useData();
+  const { carregando, nomeOficina, recarregar } = useData();
   const avisar = useAviso();
   const d = useDocumentos(id);
   const [gerando, setGerando] = useState(false);
+  // busca de novo as marcações e quantidades editadas do corte antes de mostrar o documento
+  const [itensAtualizados, setItensAtualizados] = useState(false);
+  useEffect(() => {
+    let vivo = true;
+    recarregar(['corte_itens']).finally(() => { if (vivo) setItensAtualizados(true); });
+    return () => { vivo = false; };
+  }, [recarregar]);
 
   const docParam = params.get('doc') as TipoDoc | null;
   const doc: TipoDoc = docParam && TIPOS_DOC.includes(docParam) ? docParam : 'pedido';
   const ofParam = params.get('oficina');
   const ofs = ofParam === null ? undefined : [ofParam === 'sem' ? null : ofParam];
 
-  if (carregando) return <Carregando />;
+  if (carregando || !itensAtualizados) return <Carregando />;
   if (!d) return <Vazio titulo="Corte não encontrado"><Link href="/cortes" className="font-semibold text-framboesa underline">Voltar para os cortes</Link></Vazio>;
 
   async function baixar(modo: 'baixar' | 'compartilhar') {
