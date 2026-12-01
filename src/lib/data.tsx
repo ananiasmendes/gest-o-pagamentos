@@ -128,7 +128,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
             case 'cortes': n.cortes = numeros(rows as Corte[], ['comprimento_m', 'largura_m', 'gramatura_kg_m2', 'aproveitamento']); break;
             case 'corte_modelos': n.corteModelos = rows as CorteModelo[]; break;
             case 'corte_cores': n.corteCores = rows as CorteCor[]; break;
-            case 'corte_itens': n.corteItens = rows as CorteItem[]; break;
+            case 'corte_itens': n.corteItens = numeros(rows as CorteItem[], ['quantidade']); break;
             case 'custos_fixos': n.custosFixos = numeros(rows as CustoFixo[], ['valor']); break;
             case 'parametros': n.parametros = numeros(rows as Parametro[], ['valor']); break;
             case 'tabelas_preco': n.tabelasPreco = numeros(rows as TabelaPreco[], ['lucro']); break;
