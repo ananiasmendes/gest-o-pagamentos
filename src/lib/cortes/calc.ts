@@ -82,6 +82,8 @@ export interface LinhaMaterial {
   compraTotal: number;
   /** tecido calculado pelo risco do Audaces em vez da ficha técnica */
   peloRisco: boolean;
+  /** cores ('*' quando não é por cor) cuja quantidade de compra foi editada à mão; compra guarda o valor editado */
+  editado?: Map<string, number>;
 }
 
 export const kgPorFolhaDoRisco = (c: Pick<Corte, 'comprimento_m' | 'largura_m' | 'gramatura_kg_m2'>) =>

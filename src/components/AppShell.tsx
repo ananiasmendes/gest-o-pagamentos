@@ -143,6 +143,12 @@ function ErroCarga() {
 
 function Navegacao({ children }: { children: ReactNode }) {
   const path = usePathname();
+  // versão para impressão: só o documento, sem menu
+  if (path.endsWith('/imprimir')) return <>{children}</>;
+  return <NavegacaoCompleta path={path}>{children}</NavegacaoCompleta>;
+}
+
+function NavegacaoCompleta({ children, path }: { children: ReactNode; path: string }) {
   const [mais, setMais] = useState(false);
   const area = areaDe(path);
   const ativo = (href: string) => {

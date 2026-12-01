@@ -62,7 +62,11 @@ export interface Corte {
 }
 export interface CorteModelo { id: string; corte_id: string; modelo_id: string; oficina_id: string | null; grade: Grade; ordem: number }
 export interface CorteCor { id: string; corte_id: string; cor_id: string; folhas: number; ordem: number }
-export interface CorteItem { corte_id: string; chave: string; incluido: boolean | null; feito: boolean }
+export interface CorteItem {
+  corte_id: string; chave: string; incluido: boolean | null; feito: boolean;
+  /** quantidade de compra editada à mão (vazio = a calculada) */
+  quantidade?: number | null;
+}
 
 // ---------------- Precificação -------------------------------------------
 
