@@ -109,7 +109,10 @@ export default function CortePage() {
       avisar(/quantidade/.test(error.message ?? '')
         ? 'Para editar quantidades, rode antes o arquivo supabase/quantidade_editada.sql no Supabase.'
         : mensagemErro(error), 'erro');
+      return;
     }
+    // atualiza os dados compartilhados, para a versão de impressão e o PDF já saírem com a mudança
+    recarregar(['corte_itens']);
   }
   const alternarFeito = (k: string) => { const a = item(k); gravarItem(k, { ...a, feito: !a.feito }); };
   const alternarIncluido = (l: LinhaMaterial) => { const k = `mat:${l.insumo.id}`; gravarItem(k, { ...item(k), incluido: !incluido(l) }); };
