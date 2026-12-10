@@ -3,29 +3,31 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, ReactNode } from 'react';
 import { supabase } from './supabase';
 import type {
-  Cor, Corte, CorteCor, CorteItem, CorteModelo, CustoFixo, Entrada, EstoqueMov, FichaItem, Insumo, Modelo, Oficina, Pagamento, Parametro,
+  Cor, Corte, CorteCor, CorteItem, CorteLote, CorteModelo, CustoFixo, Entrada, EstoqueMov, FichaItem, Insumo, Modelo, Oficina, Pagamento, Parametro,
   Pedido, PedidoItem, Preco, SacolaItem, SkuBling, TabelaPreco,
 } from './types';
 
 export type Tabela =
   | 'oficinas' | 'modelos' | 'precos' | 'entradas' | 'pagamentos'
-  | 'cores' | 'insumos' | 'ficha_tecnica' | 'cortes' | 'corte_modelos' | 'corte_cores' | 'corte_itens'
+  | 'cores' | 'insumos' | 'ficha_tecnica' | 'cortes' | 'corte_modelos' | 'corte_cores' | 'corte_itens' | 'corte_lotes'
   | 'custos_fixos' | 'parametros' | 'tabelas_preco'
   | 'pedidos' | 'pedido_itens' | 'sacola' | 'estoque_mov' | 'sku_bling' | 'estoque_config';
 
 const TABELAS_PAGAMENTO: Tabela[] = ['oficinas', 'modelos', 'precos', 'entradas', 'pagamentos'];
-const TABELAS_CORTE: Tabela[] = ['cores', 'insumos', 'ficha_tecnica', 'cortes', 'corte_modelos', 'corte_cores', 'corte_itens'];
+const TABELAS_CORTE: Tabela[] = ['cores', 'insumos', 'ficha_tecnica', 'cortes', 'corte_modelos', 'corte_cores', 'corte_itens', 'corte_lotes'];
 const TABELAS_PRECO: Tabela[] = ['custos_fixos', 'parametros', 'tabelas_preco'];
 export const TABELAS_DA_PRECIFICACAO = TABELAS_PRECO;
 const TABELAS_SEPARACAO: Tabela[] = ['pedidos', 'pedido_itens', 'sacola', 'estoque_mov', 'sku_bling', 'estoque_config'];
 /** O que muda quando se separa um pedido ou chega peça: recarregue isto, não tudo. */
 export const TABELAS_DA_SEPARACAO: Tabela[] = ['pedidos', 'pedido_itens', 'sacola', 'estoque_mov', 'entradas'];
-export const TABELAS_DO_CORTE: Tabela[] = ['cortes', 'corte_modelos', 'corte_cores', 'corte_itens'];
+export const TABELAS_DO_CORTE: Tabela[] = ['cortes', 'corte_modelos', 'corte_cores', 'corte_itens', 'corte_lotes'];
 
 interface Dados {
   oficinas: Oficina[]; modelos: Modelo[]; precos: Preco[]; entradas: Entrada[]; pagamentos: Pagamento[];
   cores: Cor[]; insumos: Insumo[]; ficha: FichaItem[];
   cortes: Corte[]; corteModelos: CorteModelo[]; corteCores: CorteCor[]; corteItens: CorteItem[];
+  /** data de envio de cada lote (corte × oficina), quando difere da do corte */
+  corteLotes: CorteLote[];
   custosFixos: CustoFixo[]; parametros: Parametro[]; tabelasPreco: TabelaPreco[];
   pedidos: Pedido[]; pedidoItens: PedidoItem[]; sacola: SacolaItem[]; estoqueMov: EstoqueMov[]; skusBling: SkuBling[];
   /** a partir de quando as entradas somam no estoque */
@@ -54,7 +56,7 @@ const DataCtx = createContext<Ctx | null>(null);
 const ORDEM: Record<Tabela, string[]> = {
   oficinas: ['nome', 'id'], modelos: ['nome', 'id'], precos: ['vigente_desde', 'id'], entradas: ['data', 'id'], pagamentos: ['data', 'id'],
   cores: ['nome', 'id'], insumos: ['nome', 'id'], ficha_tecnica: ['modelo_id', 'insumo_id'],
-  cortes: ['numero'], corte_modelos: ['corte_id', 'ordem', 'id'], corte_cores: ['corte_id', 'ordem', 'id'], corte_itens: ['corte_id', 'chave'],
+  cortes: ['numero'], corte_modelos: ['corte_id', 'ordem', 'id'], corte_cores: ['corte_id', 'ordem', 'id'], corte_itens: ['corte_id', 'chave'], corte_lotes: ['corte_id', 'oficina_id'],
   custos_fixos: ['ordem', 'id'], parametros: ['chave'], tabelas_preco: ['ordem', 'nome'],
   pedidos: ['data', 'id'], pedido_itens: ['pedido_id', 'ordem', 'id'], sacola: ['pedido_id', 'id'],
   estoque_mov: ['criado_em', 'id'], sku_bling: ['sku'], estoque_config: ['id'],
@@ -86,7 +88,7 @@ const numeros = <T extends object>(rows: T[], campos: (keyof T)[]) =>
 
 const VAZIO: Dados = {
   oficinas: [], modelos: [], precos: [], entradas: [], pagamentos: [],
-  cores: [], insumos: [], ficha: [], cortes: [], corteModelos: [], corteCores: [], corteItens: [],
+  cores: [], insumos: [], ficha: [], cortes: [], corteModelos: [], corteCores: [], corteItens: [], corteLotes: [],
   custosFixos: [], parametros: [], tabelasPreco: [],
   pedidos: [], pedidoItens: [], sacola: [], estoqueMov: [], skusBling: [], estoqueInicio: null,
 };
@@ -105,6 +107,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const res = await Promise.all(alvo.map(async (t) => {
         try { return await buscarTudo<Record<string, unknown>>(t); }
         catch (e) {
+          // lotes vêm de um SQL à parte: sem a tabela, os lotes usam a data do corte
+          if (t === 'corte_lotes' && tabelaInexistente(e)) return [];
           if (TABELAS_CORTE.includes(t) && tabelaInexistente(e)) { setCortesProntos(false); return []; }
           if (TABELAS_PRECO.includes(t) && tabelaInexistente(e)) { setPrecificacaoPronta(false); return []; }
           if (TABELAS_SEPARACAO.includes(t) && tabelaInexistente(e)) { setSeparacaoPronta(false); return []; }
@@ -129,6 +133,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
             case 'corte_modelos': n.corteModelos = rows as CorteModelo[]; break;
             case 'corte_cores': n.corteCores = rows as CorteCor[]; break;
             case 'corte_itens': n.corteItens = numeros(rows as CorteItem[], ['quantidade']); break;
+            case 'corte_lotes': n.corteLotes = rows as CorteLote[]; break;
             case 'custos_fixos': n.custosFixos = numeros(rows as CustoFixo[], ['valor']); break;
             case 'parametros': n.parametros = numeros(rows as Parametro[], ['valor']); break;
             case 'tabelas_preco': n.tabelasPreco = numeros(rows as TabelaPreco[], ['lucro']); break;

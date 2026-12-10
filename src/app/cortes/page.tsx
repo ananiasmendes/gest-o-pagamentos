@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Gauge, Plus } from 'lucide-react';
 import { useData, corOficina } from '@/lib/data';
 import { calcularPecas, calcularRetornos, kgPorFolhaDoRisco } from '@/lib/cortes/calc';
 import { dataBR, dec, hoje, inicioMes, num, pct } from '@/lib/format';
@@ -24,7 +24,7 @@ function Numero({ rotulo, valor, detalhe }: { rotulo: string; valor: string; det
 }
 
 export default function CortesPage() {
-  const { cortes, corteModelos, corteCores, entradas, oficinas, carregando, cortesProntos, nomeOficina } = useData();
+  const { cortes, corteModelos, corteCores, corteLotes, entradas, oficinas, carregando, cortesProntos, nomeOficina } = useData();
   const [filtro, setFiltro] = useState<Filtro>('andamento');
 
   const calc = useMemo(() => {
@@ -33,7 +33,7 @@ export default function CortesPage() {
       const ccs = corteCores.filter((x) => x.corte_id === c.id);
       return [c.id, { cms, pecas: calcularPecas(cms, ccs) }];
     }));
-    const ret = calcularRetornos(cortes, corteModelos, corteCores, entradas);
+    const ret = calcularRetornos(cortes, corteModelos, corteCores, entradas, corteLotes);
     const h = hoje(), mes = inicioMes(h);
     const doMes = cortes.filter((c) => c.status !== 'planejado' && (c.data_cortado ?? c.data) >= mes);
     const pecasMes = doMes.reduce((s, c) => s + (porCorte.get(c.id)?.pecas.total ?? 0), 0);
@@ -47,7 +47,7 @@ export default function CortesPage() {
       if (k && p?.total) { kg += k * p.totalFolhas; pecasKg += p.total; }
     }
     return { porCorte, ret, pecasMes, comOficinas, aprov, gramasPorPeca: pecasKg ? (kg / pecasKg) * 1000 : null };
-  }, [cortes, corteModelos, corteCores, entradas]);
+  }, [cortes, corteModelos, corteCores, corteLotes, entradas]);
 
   if (carregando) return <Carregando />;
   if (!cortesProntos) return <><Cabecalho titulo="Cortes" /><AvisoMigracao /></>;
@@ -61,7 +61,10 @@ export default function CortesPage() {
 
   return (
     <>
-      <Cabecalho titulo="Cortes" acoes={<Link href="/cortes/novo" className={classeBotao('destaque')}><Plus size={18} />Novo corte</Link>} />
+      <Cabecalho titulo="Cortes" acoes={<>
+        <Link href="/velocidade" className={classeBotao('secundario')}><Gauge size={18} />Velocidade das oficinas</Link>
+        <Link href="/cortes/novo" className={classeBotao('destaque')}><Plus size={18} />Novo corte</Link>
+      </>} />
 
       {cortes.length > 0 && (
         <Painel className="mb-5">

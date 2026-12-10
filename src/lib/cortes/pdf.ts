@@ -188,6 +188,9 @@ export async function pdfPedidoEtiquetas(p: DadosPedido) {
 
 export interface BlocoRomaneio {
   oficina: string;
+  /** linha do corte no cabeçalho (nome do lote e data) e os detalhes do lote, quando diferem dos do documento */
+  corte?: string;
+  detalhes?: string[];
   modelos: { nome: string; porCorTam: Map<string, Record<string, number>>; total: number }[];
   aviamentos: { insumo: Insumo; consumoPorCor: Map<string, number>; consumoTotal: number }[];
   total: number;
@@ -197,7 +200,7 @@ export async function pdfRomaneio(p: { cab: Cabecalho; cores: { id: string; nome
   const { doc, autoTable } = await novoDoc(p.cores.length > 5);
   p.blocos.forEach((b, i) => {
     if (i > 0) doc.addPage();
-    let y = cabecalho(doc, { ...p.cab, titulo: `Romaneio: ${b.oficina}`, detalhes: [...p.cab.detalhes, `${num(b.total)} peças para esta oficina`] });
+    let y = cabecalho(doc, { ...p.cab, titulo: `Romaneio: ${b.oficina}`, corte: b.corte ?? p.cab.corte, detalhes: [...(b.detalhes ?? p.cab.detalhes), `${num(b.total)} peças para esta oficina`] });
     for (const m of b.modelos) {
       autoTable(doc, {
         ...estiloBase, startY: y,
@@ -249,12 +252,39 @@ export interface BlocoOrdem {
   modelo: string; oficina: string; total: number;
   porTam: Record<string, number>;
   porCorTam: Map<string, Record<string, number>>;
-  materiais: { insumo: Insumo; porPeca: number; total: number; peloRisco: boolean }[];
+  materiais: { insumo: Insumo; porPeca: number; porCor: Map<string, number>; total: number; peloRisco: boolean }[];
   semFicha: boolean;
+}
+/** Material somado de um lote, por cor. */
+export interface TotalOrdem { insumo: Insumo; porCor: Map<string, number>; total: number; peloRisco: boolean }
+
+/** Tabela de material × cor (o que se consome de cada material em cada cor). */
+function tabelaMaterialCor(
+  doc: Doc, autoTable: (doc: Doc, opcoes: Celula) => void, y: number, cores: { id: string; nome: string }[],
+  linhas: { insumo: Insumo; porPeca?: number; porCor: Map<string, number>; total: number; peloRisco: boolean }[],
+) {
+  const comPorPeca = linhas.some((l) => l.porPeca !== undefined);
+  const coresUsadas = cores.filter((c) => linhas.some((l) => (l.porCor.get(c.id) ?? 0) > 0));
+  autoTable(doc, {
+    ...estiloBase, startY: y, rowPageBreak: 'avoid',
+    head: [['Material', ...(comPorPeca ? ['Por peça'] : []), ...coresUsadas.map((c) => c.nome), 'Total']],
+    body: linhas.map((m) => [
+      m.insumo.nome + (m.peloRisco ? ' (pelo risco)' : ''),
+      ...(comPorPeca ? [m.porPeca !== undefined ? porPeca(m.porPeca, m.insumo.unidade_consumo) : ''] : []),
+      ...coresUsadas.map((c) => (m.porCor.get(c.id) ? textoConsumo(m.porCor.get(c.id)!, m.insumo) : '')),
+      { content: textoConsumo(m.total, m.insumo), styles: { fontStyle: 'bold' } },
+    ]),
+    styles: { ...estiloBase.styles, fontSize: coresUsadas.length > 4 ? 8 : 9 },
+    headStyles: { ...estiloBase.headStyles, fillColor: [194, 114, 25] },
+    columnStyles: Object.fromEntries(Array.from({ length: coresUsadas.length + (comPorPeca ? 2 : 1) }, (_, j) => [j + 1, { halign: 'right' }])),
+  });
 }
 
 /** Uma ordem por modelo: peças por cor e tamanho e o material que o modelo consome. */
-export async function pdfOrdemProducao(p: { cab: Cabecalho; cores: { id: string; nome: string }[]; tamanhos: string[]; blocos: BlocoOrdem[] }) {
+export async function pdfOrdemProducao(p: {
+  cab: Cabecalho; cores: { id: string; nome: string }[]; tamanhos: string[]; blocos: BlocoOrdem[];
+  totais?: { titulo: string; itens: TotalOrdem[] }[];
+}) {
   const { doc, autoTable } = await novoDoc(p.cores.length > 5);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const fim = () => (doc as any).lastAutoTable.finalY as number;
@@ -289,20 +319,18 @@ export async function pdfOrdemProducao(p: { cab: Cabecalho; cores: { id: string;
       doc.setFont('helvetica', 'italic'); doc.setFontSize(9); doc.setTextColor(...LINHA);
       doc.text('Modelo sem ficha técnica: material não calculado.', 14, y + 3); y += 8;
     } else if (b.materiais.length) {
-      autoTable(doc, {
-        ...estiloBase, startY: y, tableWidth: 150, rowPageBreak: 'avoid',
-        head: [['Material', 'Por peça', 'Total']],
-        body: b.materiais.map((m) => [
-          m.insumo.nome + (m.peloRisco ? ' (pelo risco)' : ''),
-          porPeca(m.porPeca, m.insumo.unidade_consumo),
-          textoConsumo(m.total, m.insumo),
-        ]),
-        headStyles: { ...estiloBase.headStyles, fillColor: [194, 114, 25] },
-        columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right', fontStyle: 'bold' } },
-      });
+      tabelaMaterialCor(doc, autoTable, y, p.cores, b.materiais);
       y = fim() + 8;
     }
   });
+  for (const t of p.totais ?? []) {
+    if (y + 20 + t.itens.length * 6 > alt - 16) { doc.addPage(); y = 18; }
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.setTextColor(...BORDO);
+    doc.text(t.titulo, 14, y + 4);
+    y += 7;
+    tabelaMaterialCor(doc, autoTable, y, p.cores, t.itens);
+    y = fim() + 8;
+  }
   rodape(doc);
   return doc;
 }
