@@ -1,5 +1,5 @@
 import { diffDias } from '../format';
-import type { Corte, CorteCor, CorteModelo, Entrada, FichaItem, Grade, Insumo } from '../types';
+import type { Corte, CorteCor, CorteLote, CorteModelo, Entrada, FichaItem, Grade, Insumo } from '../types';
 
 /** Folhas de etiqueta: quantas etiquetas cabem em cada folha impressa. */
 export const TAGS_POR_FOLHA = 3;
@@ -119,20 +119,77 @@ export function calcularMateriais(
   for (const [insumoId, consumoPorCor] of porInsumo) {
     const insumo = insumos.find((i) => i.id === insumoId);
     if (!insumo || insumo.categoria === 'M.O') continue; // mão de obra (ex.: corte) não se compra
-    const consumoTotal = Array.from(consumoPorCor.values()).reduce((s, v) => s + v, 0);
-    if (consumoTotal <= 0) continue;
-    const compra = new Map<string, number>();
-    if (insumo.por_cor) {
-      for (const [cor, q] of consumoPorCor) if (q > 0) compra.set(cor, quantidadeCompra(q, insumo));
-    } else compra.set('*', quantidadeCompra(consumoTotal, insumo));
-    linhas.push({
-      insumo, consumoPorCor, consumoTotal, compra,
-      compraTotal: Array.from(compra.values()).reduce((s, v) => s + v, 0),
-      peloRisco: insumoId === tecidoPeloRisco,
-    });
+    const l = linhaMaterial(insumo, consumoPorCor, insumoId === tecidoPeloRisco);
+    if (l) linhas.push(l);
   }
   return linhas.sort((a, b) => a.insumo.nome.localeCompare(b.insumo.nome, 'pt-BR'));
 }
+
+/** Monta a linha de compra de um insumo a partir do consumo por cor (vazio = nada a comprar). */
+function linhaMaterial(insumo: Insumo, consumoPorCor: Map<string, number>, peloRisco: boolean): LinhaMaterial | null {
+  const consumoTotal = Array.from(consumoPorCor.values()).reduce((s, v) => s + v, 0);
+  if (consumoTotal <= 0) return null;
+  const compra = new Map<string, number>();
+  if (insumo.por_cor) {
+    for (const [cor, q] of consumoPorCor) if (q > 0) compra.set(cor, quantidadeCompra(q, insumo));
+  } else compra.set('*', quantidadeCompra(consumoTotal, insumo));
+  return { insumo, consumoPorCor, consumoTotal, compra, compraTotal: Array.from(compra.values()).reduce((s, v) => s + v, 0), peloRisco };
+}
+
+/**
+ * Material de um lote (só os modelos de uma oficina). O tecido calculado pelo risco entra com a parte
+ * do lote no rateio da ordem de produção.
+ */
+export function calcularMateriaisLote(
+  corte: Corte, cms: CorteModelo[], ccs: CorteCor[], ficha: FichaItem[], insumos: Insumo[], pecas: Pecas,
+  oficina: string | null, ordem: LinhaOrdem[],
+): LinhaMaterial[] {
+  const linhas = calcularMateriais(corte, cms, ccs, ficha, insumos, pecas, oficina);
+  let tecido: Insumo | null = null;
+  const porCor = new Map<string, number>();
+  for (const o of ordem) {
+    if (o.oficina_id !== oficina) continue;
+    for (const it of o.materiais) {
+      if (!it.peloRisco) continue;
+      tecido = it.insumo;
+      for (const [c, v] of it.porCor) porCor.set(c, (porCor.get(c) ?? 0) + v);
+    }
+  }
+  const l = tecido ? linhaMaterial(tecido, porCor, true) : null;
+  if (l) linhas.push(l);
+  return linhas.sort((a, b) => a.insumo.nome.localeCompare(b.insumo.nome, 'pt-BR'));
+}
+
+// ---------------- Lotes ----------------------------------------------------
+
+/** Lote: a parte do corte que vai para uma oficina. */
+export interface Lote {
+  oficina_id: string | null;
+  /** 1, 2, 3… quando o corte é dividido entre oficinas; vazio quando o corte vai inteiro para uma só */
+  numero: number | null;
+}
+
+/** Lotes do corte, um por oficina, na ordem dos modelos (os sem oficina ficam por último, sem número). */
+export function lotesDoCorte(cms: CorteModelo[]): Lote[] {
+  const ofs: string[] = [];
+  let semOficina = false;
+  for (const m of [...cms].sort((a, b) => a.ordem - b.ordem)) {
+    if (!m.oficina_id) semOficina = true;
+    else if (!ofs.includes(m.oficina_id)) ofs.push(m.oficina_id);
+  }
+  const numerar = ofs.length > 1;
+  const lotes: Lote[] = ofs.map((o, i) => ({ oficina_id: o, numero: numerar ? i + 1 : null }));
+  if (semOficina) lotes.push({ oficina_id: null, numero: null });
+  return lotes;
+}
+
+/** Nome do lote como sai nos documentos: "Corte 012 · Lote 1", ou só o nome do corte quando ele não é dividido. */
+export const nomeLote = (nomeCorte: string, l: Pick<Lote, 'numero'> | null | undefined) =>
+  l?.numero ? `${nomeCorte} · Lote ${l.numero}` : nomeCorte;
+
+/** Data em que o lote saiu para a oficina: a do lote, se foi registrada, ou a do corte. */
+export const dataEnvioLote = (c: Corte, oficina: string | null, lotes: CorteLote[]) =>
+  (oficina ? lotes.find((l) => l.corte_id === c.id && l.oficina_id === oficina)?.data_enviado : null) ?? dataReferencia(c);
 
 const fmt = (n: number, casas = 2) => n.toLocaleString('pt-BR', { maximumFractionDigits: casas });
 export const textoCompra = (q: number, ins: Insumo) => `${fmt(q, ins.multiplo ? 2 : 1)} ${ins.unidade_compra}`;
@@ -183,13 +240,22 @@ export const dataReferencia = (c: Corte) => c.data_enviado ?? c.data_cortado ?? 
  * As entradas de costura de cada oficina/modelo/tamanho abatem, na ordem, o corte mais antigo
  * que ainda tem peças em aberto (e que já tinha sido cortado na data da entrada).
  */
-export function calcularRetornos(cortes: Corte[], cms: CorteModelo[], ccs: CorteCor[], entradas: Entrada[]) {
+/** Peças de uma entrega de costura que abateram um lote. */
+export interface Alocacao {
+  corte_id: string; oficina_id: string; modelo_id: string; tam: string; qtd: number;
+  /** data da entrega */
+  data: string;
+  /** data em que o lote saiu para a oficina */
+  inicio: string;
+}
+
+export function calcularRetornos(cortes: Corte[], cms: CorteModelo[], ccs: CorteCor[], entradas: Entrada[], lotes: CorteLote[] = []) {
   const ativos = cortes.filter((c) => c.status !== 'planejado').sort((a, b) => dataReferencia(a).localeCompare(dataReferencia(b)) || a.numero - b.numero);
   const folhasPorCorte = new Map<string, number>();
   for (const c of ccs) folhasPorCorte.set(c.corte_id, (folhasPorCorte.get(c.corte_id) ?? 0) + (c.folhas || 0));
 
   const res = new Map<string, RetornoCorte>();
-  type Pend = { corte: Corte; modelo_id: string; tam: string; resta: number };
+  type Pend = { corte: Corte; modelo_id: string; tam: string; resta: number; inicio: string };
   const filas = new Map<string, Pend[]>();
   for (const c of ativos) {
     const r: RetornoCorte = { esperado: 0, recebido: 0, detalhe: new Map(), ultimaEntrada: null };
@@ -203,11 +269,14 @@ export function calcularRetornos(cortes: Corte[], cms: CorteModelo[], ccs: Corte
         det[t] = [q, 0]; r.esperado += q;
         if (!m.oficina_id) continue;
         const k = `${m.oficina_id}|${m.modelo_id}|${t}`;
-        (filas.get(k) ?? filas.set(k, []).get(k)!).push({ corte: c, modelo_id: m.modelo_id, tam: t, resta: q });
+        (filas.get(k) ?? filas.set(k, []).get(k)!).push({ corte: c, modelo_id: m.modelo_id, tam: t, resta: q, inicio: dataEnvioLote(c, m.oficina_id, lotes) });
       }
       r.detalhe.set(m.modelo_id, det);
     }
   }
+  // cada lote abate na ordem em que saiu para a oficina
+  for (const fila of filas.values()) fila.sort((a, b) => a.inicio.localeCompare(b.inicio) || a.corte.numero - b.corte.numero);
+  const alocacoes: Alocacao[] = [];
 
   let somaDias = 0, pecasComPrazo = 0;
   const costura = entradas.filter((e) => e.operacao === 'Costura' && e.modelo_id).sort((a, b) => a.data.localeCompare(b.data));
@@ -217,18 +286,19 @@ export function calcularRetornos(cortes: Corte[], cms: CorteModelo[], ccs: Corte
     let q = e.quantidade;
     for (const p of fila) {
       if (q <= 0) break;
-      if (p.resta <= 0 || dataReferencia(p.corte) > e.data) continue;
+      if (p.resta <= 0 || p.inicio > e.data) continue;
       const usado = Math.min(q, p.resta);
       p.resta -= usado; q -= usado;
       const r = res.get(p.corte.id)!;
       r.recebido += usado;
       r.detalhe.get(p.modelo_id)![p.tam][1] += usado;
       if (!r.ultimaEntrada || e.data > r.ultimaEntrada) r.ultimaEntrada = e.data;
-      somaDias += usado * diffDias(dataReferencia(p.corte), e.data);
+      somaDias += usado * diffDias(p.inicio, e.data);
       pecasComPrazo += usado;
+      alocacoes.push({ corte_id: p.corte.id, oficina_id: e.oficina_id, modelo_id: p.modelo_id, tam: p.tam, qtd: usado, data: e.data, inicio: p.inicio });
     }
   }
-  return { porCorte: res, prazoMedioDias: pecasComPrazo ? somaDias / pecasComPrazo : null };
+  return { porCorte: res, prazoMedioDias: pecasComPrazo ? somaDias / pecasComPrazo : null, alocacoes };
 }
 
 // ---------------- Ordem de produção ---------------------------------------
@@ -317,8 +387,8 @@ export interface EmProducao {
 }
 
 /** Peças cortadas ainda com as oficinas: uma linha por corte × modelo × tamanho, já descontado o que voltou. */
-export function pecasEmProducao(cortes: Corte[], cms: CorteModelo[], ccs: CorteCor[], entradas: Entrada[]): EmProducao[] {
-  const ret = calcularRetornos(cortes, cms, ccs, entradas).porCorte;
+export function pecasEmProducao(cortes: Corte[], cms: CorteModelo[], ccs: CorteCor[], entradas: Entrada[], lotes: CorteLote[] = []): EmProducao[] {
+  const ret = calcularRetornos(cortes, cms, ccs, entradas, lotes).porCorte;
   const out: EmProducao[] = [];
   for (const c of cortes) {
     if (c.status !== 'cortado' && c.status !== 'enviado') continue;

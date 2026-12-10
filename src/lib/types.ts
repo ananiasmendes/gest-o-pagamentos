@@ -62,6 +62,8 @@ export interface Corte {
 }
 export interface CorteModelo { id: string; corte_id: string; modelo_id: string; oficina_id: string | null; grade: Grade; ordem: number }
 export interface CorteCor { id: string; corte_id: string; cor_id: string; folhas: number; ordem: number }
+/** Lote: a parte do corte que vai para uma oficina. Guarda a data de envio quando ela difere da do corte. */
+export interface CorteLote { corte_id: string; oficina_id: string; data_enviado: string | null }
 export interface CorteItem {
   corte_id: string; chave: string; incluido: boolean | null; feito: boolean;
   /** quantidade de compra editada à mão (vazio = a calculada) */

@@ -6,10 +6,10 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, Download, Printer, Share2 } from 'lucide-react';
 import { useData } from '@/lib/data';
 import { COMPOSICAO_POR_FOLHA, TAGS_POR_FOLHA, textoCompra, textoConsumo } from '@/lib/cortes/calc';
-import { entregarPdf, podeCompartilharArquivo, porPeca, type BlocoRomaneio } from '@/lib/cortes/pdf';
+import { entregarPdf, podeCompartilharArquivo, porPeca, type BlocoRomaneio, type TotalOrdem } from '@/lib/cortes/pdf';
 import { num } from '@/lib/format';
 import { Botao, Carregando, Pilulas, Vazio, cx, useAviso } from '@/components/ui';
-import { TIPOS_DOC, linkImpressao, useDocumentos, type Documentos, type TipoDoc } from '@/components/cortes/documentos';
+import { TIPOS_DOC, linkImpressao, loteDoParam, useDocumentos, type Documentos, type TipoDoc } from '@/components/cortes/documentos';
 
 const ROTULOS: Record<TipoDoc, string> = { pedido: 'Pedido e etiquetas', romaneio: 'Romaneio', ordem: 'Ordem de produção' };
 
@@ -23,8 +23,10 @@ function Caixa({ marcado }: { marcado?: boolean }) {
   );
 }
 
-function Topo({ titulo, d, extra }: { titulo: string; d: Documentos; extra?: string }) {
+function Topo({ titulo, d, extra, corte, detalhes }: { titulo: string; d: Documentos; extra?: string; corte?: string; detalhes?: string[] }) {
   const c = d.cab(titulo);
+  if (corte) c.corte = corte;
+  if (detalhes) c.detalhes = detalhes;
   return (
     <header className="mb-4 flex items-start justify-between gap-4 border-b-2 border-framboesa pb-3">
       <div>
@@ -168,7 +170,7 @@ function Romaneio({ d, blocos }: { d: Documentos; blocos: BlocoRomaneio[] }) {
     <>
       {blocos.map((b, i) => (
         <section key={b.oficina} className={cx(i > 0 && 'quebra-antes mt-8')}>
-          <Topo titulo={`Romaneio: ${b.oficina}`} d={d} extra={`${num(b.total)} peças para esta oficina`} />
+          <Topo titulo={`Romaneio: ${b.oficina}`} d={d} corte={b.corte} detalhes={b.detalhes} extra={`${num(b.total)} peças para esta oficina`} />
           {b.modelos.map((m) => <div key={m.nome} className="sem-quebra"><TabelaPecas titulo={m.nome} d={d} porCorTam={m.porCorTam} total={m.total} /></div>)}
           {b.aviamentos.length > 0 && (
             <div className="sem-quebra">
@@ -198,34 +200,53 @@ function Romaneio({ d, blocos }: { d: Documentos; blocos: BlocoRomaneio[] }) {
   );
 }
 
-function Ordem({ d, ofs }: { d: Documentos; ofs?: (string | null)[] }) {
-  const blocos = d.blocosOrdem(ofs);
+/** Material × cor: o que se consome de cada material em cada cor, com o total (e o consumo por peça, no modelo). */
+function MaterialPorCor({ d, linhas }: { d: Documentos; linhas: (TotalOrdem & { porPeca?: number })[] }) {
+  const cores = d.coresDoc.filter((c) => linhas.some((l) => (l.porCor.get(c.id) ?? 0) > 0));
+  const comPorPeca = linhas.some((l) => l.porPeca !== undefined);
+  return (
+    <table className="doc-tabela w-full border-collapse text-[11px]">
+      <thead><tr>
+        <th className={cx(th, 'bg-caramelo')}>Material</th>
+        {comPorPeca && <th className={cx(th, 'bg-caramelo text-right')}>Por peça</th>}
+        {cores.map((c) => <th key={c.id} className={cx(th, 'bg-caramelo text-right')}>{c.nome}</th>)}
+        <th className={cx(th, 'bg-caramelo text-right')}>Total</th>
+      </tr></thead>
+      <tbody>
+        {linhas.map((m, i) => (
+          <tr key={m.insumo.id} className={i % 2 ? 'bg-papel' : ''}>
+            <td className={td}>{m.insumo.nome}{m.peloRisco && <span className="text-linha"> (pelo risco)</span>}</td>
+            {comPorPeca && <td className={cx(td, 'num whitespace-nowrap text-right text-linha')}>{m.porPeca !== undefined ? porPeca(m.porPeca, m.insumo.unidade_consumo) : ''}</td>}
+            {cores.map((c) => (
+              <td key={c.id} className={cx(td, 'num whitespace-nowrap text-right')}>{m.porCor.get(c.id) ? textoConsumo(m.porCor.get(c.id)!, m.insumo) : ''}</td>
+            ))}
+            <td className={cx(td, 'num whitespace-nowrap text-right font-semibold')}>{textoConsumo(m.total, m.insumo)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function Ordem({ d }: { d: Documentos }) {
+  const blocos = d.blocosOrdem();
+  const totais = d.totaisOrdem();
   return (
     <>
-      <Topo titulo={d.titulo('ordem', ofs)} d={d} />
+      <Topo titulo={d.titulo('ordem')} d={d} />
       {blocos.map((b) => (
         <section key={b.modelo} className="sem-quebra mb-5">
           <h2 className="text-[16px] font-extrabold text-framboesa">{b.modelo}</h2>
           <p className="mb-1.5 text-[12px] text-linha">Oficina: {b.oficina} · {num(b.total)} peças</p>
           <TabelaPecas titulo="Tam." d={d} porCorTam={b.porCorTam} total={b.total} />
-          {b.semFicha ? <p className="text-[12px] italic text-linha">Modelo sem ficha técnica: material não calculado.</p> : b.materiais.length > 0 && (
-            <table className="doc-tabela w-full max-w-xl border-collapse text-[11.5px]">
-              <thead><tr>
-                <th className={cx(th, 'bg-caramelo')}>Material</th>
-                <th className={cx(th, 'bg-caramelo text-right')}>Por peça</th>
-                <th className={cx(th, 'bg-caramelo text-right')}>Total</th>
-              </tr></thead>
-              <tbody>
-                {b.materiais.map((m, i) => (
-                  <tr key={m.insumo.id} className={i % 2 ? 'bg-papel' : ''}>
-                    <td className={td}>{m.insumo.nome}{m.peloRisco && <span className="text-linha"> (pelo risco)</span>}</td>
-                    <td className={cx(td, 'num whitespace-nowrap text-right')}>{porPeca(m.porPeca, m.insumo.unidade_consumo)}</td>
-                    <td className={cx(td, 'num whitespace-nowrap text-right font-semibold')}>{textoConsumo(m.total, m.insumo)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+          {b.semFicha ? <p className="text-[12px] italic text-linha">Modelo sem ficha técnica: material não calculado.</p>
+            : b.materiais.length > 0 && <MaterialPorCor d={d} linhas={b.materiais} />}
+        </section>
+      ))}
+      {totais.map((t) => (
+        <section key={t.titulo} className="sem-quebra mb-5 mt-6">
+          <h2 className="mb-1.5 text-[16px] font-extrabold text-framboesa">{t.titulo}</h2>
+          <MaterialPorCor d={d} linhas={t.itens} />
         </section>
       ))}
     </>
@@ -240,7 +261,9 @@ function Impressao() {
   const params = useSearchParams();
   const { carregando, nomeOficina, recarregar } = useData();
   const avisar = useAviso();
-  const d = useDocumentos(id);
+  // lote: a parte de uma oficina, como um corte à parte (o parâmetro antigo "oficina" ainda vale)
+  const lote = loteDoParam(params.get('lote') ?? params.get('oficina'));
+  const d = useDocumentos(id, undefined, lote);
   const [gerando, setGerando] = useState(false);
   // busca de novo as marcações e quantidades editadas do corte antes de mostrar o documento
   const [itensAtualizados, setItensAtualizados] = useState(false);
@@ -252,21 +275,20 @@ function Impressao() {
 
   const docParam = params.get('doc') as TipoDoc | null;
   const doc: TipoDoc = docParam && TIPOS_DOC.includes(docParam) ? docParam : 'pedido';
-  const ofParam = params.get('oficina');
-  const ofs = ofParam === null ? undefined : [ofParam === 'sem' ? null : ofParam];
 
   if (carregando || !itensAtualizados) return <Carregando />;
   if (!d) return <Vazio titulo="Corte não encontrado"><Link href="/cortes" className="font-semibold text-framboesa underline">Voltar para os cortes</Link></Vazio>;
 
   async function baixar(modo: 'baixar' | 'compartilhar') {
     setGerando(true);
-    try { await entregarPdf(await d!.gerarPdf(doc, ofs), d!.nomeArquivo(doc, ofs), modo); }
+    try { await entregarPdf(await d!.gerarPdf(doc), d!.nomeArquivo(doc), modo); }
     catch (e) { avisar(`Não foi possível gerar o PDF: ${(e as Error).message}`, 'erro'); }
     finally { setGerando(false); }
   }
 
-  const ofsRomaneio = ofs ?? d.oficinasDoCorte;
-  const trocar = (novo: TipoDoc) => router.replace(linkImpressao(d.corte.id, novo, ofs?.[0]));
+  const loteAtual = d.loteAtual ? d.loteAtual.oficina_id : undefined;
+  const trocar = (novo: TipoDoc) => router.replace(linkImpressao(d.corte.id, novo, loteAtual));
+  const trocarLote = (v: string) => router.replace(linkImpressao(d.corte.id, doc, v === 'todos' ? undefined : loteDoParam(v)));
 
   return (
     <div className="min-h-screen bg-papel print:bg-white">
@@ -288,8 +310,8 @@ function Impressao() {
             <ArrowLeft size={18} />Voltar
           </Link>
           <div className="min-w-0 flex-1 truncate text-[14px] font-bold">
-            {d.titulo(doc, ofs)}
-            <span className="ml-1.5 font-medium text-linha">{d.corte.nome}</span>
+            {d.titulo(doc)}
+            <span className="ml-1.5 font-medium text-linha">{d.nomeDoc}</span>
           </div>
           <div className="flex gap-1.5">
             <Botao onClick={() => window.print()}><Printer size={17} />Imprimir</Botao>
@@ -299,12 +321,13 @@ function Impressao() {
             <Botao variante="secundario" disabled={gerando} onClick={() => baixar('baixar')}><Download size={17} />{gerando ? 'Gerando…' : 'Baixar PDF'}</Botao>
           </div>
         </div>
-        <div className="mx-auto max-w-[860px] px-3 pb-2.5">
+        <div className="mx-auto flex max-w-[860px] flex-wrap gap-2 px-3 pb-2.5">
           <Pilulas rotulo="Documento" valor={doc} onChange={trocar} opcoes={TIPOS_DOC.map((t) => ({ valor: t, rotulo: ROTULOS[t] }))} />
-          {ofs && doc !== 'pedido' && (
-            <span className="ml-2 text-[13px] text-linha">
-              Só {ofs[0] ? nomeOficina(ofs[0]) : 'sem oficina'} · <Link className="font-semibold underline" href={linkImpressao(d.corte.id, doc)}>ver todas</Link>
-            </span>
+          {d.lotes.length > 1 && (
+            <Pilulas rotulo="Lote" valor={loteAtual === undefined ? 'todos' : loteAtual ?? 'sem'} onChange={trocarLote}
+              opcoes={[{ valor: 'todos', rotulo: 'Corte inteiro' }, ...d.lotes.map((l) => ({
+                valor: l.oficina_id ?? 'sem', rotulo: (l.numero ? `Lote ${l.numero} · ` : '') + (l.oficina_id ? nomeOficina(l.oficina_id) : 'Sem oficina'),
+              }))]} />
           )}
         </div>
       </div>
@@ -312,8 +335,8 @@ function Impressao() {
       {/* a folha */}
       <div className="mx-auto my-4 max-w-[860px] bg-white px-5 py-6 text-tinta shadow-sm md:px-10 md:py-9 print:m-0 print:max-w-none print:p-0 print:shadow-none">
         {doc === 'pedido' && <Pedido d={d} />}
-        {doc === 'romaneio' && <Romaneio d={d} blocos={ofsRomaneio.map(d.blocoRomaneio)} />}
-        {doc === 'ordem' && <Ordem d={d} ofs={ofs} />}
+        {doc === 'romaneio' && <Romaneio d={d} blocos={d.oficinasDoCorte.map(d.blocoRomaneio)} />}
+        {doc === 'ordem' && <Ordem d={d} />}
       </div>
     </div>
   );

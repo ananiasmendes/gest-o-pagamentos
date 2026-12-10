@@ -7,10 +7,10 @@ import { Check, Pencil, Printer, RotateCcw, Trash2 } from 'lucide-react';
 import { useData, corOficina, TABELAS_DO_CORTE } from '@/lib/data';
 import { supabase, mensagemErro } from '@/lib/supabase';
 import {
-  calcularRetornos, textoCompra, textoConsumo, COMPOSICAO_POR_FOLHA, TAGS_POR_FOLHA, type LinhaMaterial,
+  calcularRetornos, dataReferencia, textoCompra, textoConsumo, COMPOSICAO_POR_FOLHA, TAGS_POR_FOLHA, type LinhaMaterial,
 } from '@/lib/cortes/calc';
 import { porPeca } from '@/lib/cortes/pdf';
-import { linkImpressao, useDocumentos, type EstadoItem, type TipoDoc } from '@/components/cortes/documentos';
+import { linkImpressao, loteDoParam, loteParaParam, useDocumentos, type EstadoItem, type LoteEscolhido, type TipoDoc } from '@/components/cortes/documentos';
 import { dataBR, dec, hoje, num, parseNumero, pct } from '@/lib/format';
 import { STATUS_CORTE, type StatusCorte } from '@/lib/types';
 import { Botao, Cabecalho, Campo, Carregando, Modal, Painel, Pilulas, Selecao, Texto, Vazio, classeBotao, cx, useAviso } from '@/components/ui';
@@ -73,22 +73,57 @@ function CampoQuantidade({ rotulo, unidade, valor, calculada, onSalvar }: {
   );
 }
 
+/** Material × cor de um modelo (ou do lote), com o consumo por peça e o total. */
+function MaterialPorCor({ linhas, cores }: {
+  linhas: { insumo: LinhaMaterial['insumo']; porPeca?: number; porCor: Map<string, number>; total: number; peloRisco: boolean }[];
+  cores: { id: string; nome: string }[];
+}) {
+  const usadas = cores.filter((c) => linhas.some((l) => (l.porCor.get(c.id) ?? 0) > 0));
+  const comPorPeca = linhas.some((l) => l.porPeca !== undefined);
+  return (
+    <div className="-mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
+      <table className="w-full min-w-[420px] text-[14px]">
+        <thead><tr className="text-left text-[12px] text-linha">
+          <th className="pb-1.5 font-semibold">Material</th>
+          {comPorPeca && <th className="pb-1.5 text-right font-semibold">Por peça</th>}
+          {usadas.map((c) => <th key={c.id} className="pb-1.5 pl-2 text-right font-semibold">{c.nome}</th>)}
+          <th className="pb-1.5 pl-2 text-right font-semibold">Total</th>
+        </tr></thead>
+        <tbody className="num divide-y divide-borda">
+          {linhas.map((m) => (
+            <tr key={m.insumo.id}>
+              <td className="py-1.5 pr-2">{m.insumo.nome}{m.peloRisco && <span className="ml-1.5 text-[11px] font-semibold text-caramelo">pelo risco</span>}</td>
+              {comPorPeca && <td className="whitespace-nowrap py-1.5 text-right text-linha">{m.porPeca !== undefined ? porPeca(m.porPeca, m.insumo.unidade_consumo) : ''}</td>}
+              {usadas.map((c) => (
+                <td key={c.id} className="whitespace-nowrap py-1.5 pl-2 text-right">{m.porCor.get(c.id) ? textoConsumo(m.porCor.get(c.id)!, m.insumo) : ''}</td>
+              ))}
+              <td className="whitespace-nowrap py-1.5 pl-2 text-right font-semibold">{textoConsumo(m.total, m.insumo)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export default function CortePage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const ctx = useData();
-  const { oficinas, modelos, cortes, corteModelos, corteCores, entradas, carregando, recarregar, nomeOficina } = ctx;
+  const { oficinas, modelos, cortes, corteModelos, corteCores, corteLotes, entradas, carregando, recarregar, nomeOficina } = ctx;
   const avisar = useAviso();
   const [aba, setAba] = useState<Aba>('resumo');
   const [locais, setLocais] = useState<Map<string, EstadoItem>>(new Map());
   const [modalStatus, setModalStatus] = useState<{ status: StatusCorte; data_cortado: string; data_enviado: string } | null>(null);
   const [ocupado, setOcupado] = useState(false);
   const [editando, setEditando] = useState(false);
-  const docs = useDocumentos(id, locais);
+  // lote escolhido: undefined = corte inteiro; id da oficina = só a parte dela (como um corte à parte)
+  const [lote, setLote] = useState<LoteEscolhido>(undefined);
+  const docs = useDocumentos(id, locais, lote);
 
   const retorno = useMemo(
-    () => (docs ? calcularRetornos(cortes, corteModelos, corteCores, entradas).porCorte.get(docs.corte.id) ?? null : null),
-    [docs?.corte.id, cortes, corteModelos, corteCores, entradas], // eslint-disable-line react-hooks/exhaustive-deps
+    () => (docs ? calcularRetornos(cortes, corteModelos, corteCores, entradas, corteLotes).porCorte.get(docs.corte.id) ?? null : null),
+    [docs?.corte.id, cortes, corteModelos, corteCores, entradas, corteLotes], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   if (carregando) return <Carregando />;
@@ -100,12 +135,13 @@ export default function CortePage() {
   // ---------- itens marcáveis e quantidades editadas
   async function gravarItem(k: string, novo: EstadoItem) {
     const antes = item(k);
-    setLocais((m) => new Map(m).set(k, novo));
-    const linha: Record<string, unknown> = { corte_id: corte.id, chave: k, incluido: novo.incluido, feito: novo.feito };
+    const kk = docs!.chave(k); // no lote, a marcação é só do lote
+    setLocais((m) => new Map(m).set(kk, novo));
+    const linha: Record<string, unknown> = { corte_id: corte.id, chave: kk, incluido: novo.incluido, feito: novo.feito };
     if (novo.quantidade !== null || antes.quantidade !== null) linha.quantidade = novo.quantidade;
     const { error } = await supabase.from('corte_itens').upsert(linha);
     if (error) {
-      setLocais((m) => new Map(m).set(k, antes));
+      setLocais((m) => new Map(m).set(kk, antes));
       avisar(/quantidade/.test(error.message ?? '')
         ? 'Para editar quantidades, rode antes o arquivo supabase/quantidade_editada.sql no Supabase.'
         : mensagemErro(error), 'erro');
@@ -134,8 +170,23 @@ export default function CortePage() {
   ];
   const impressas = chavesEtiqueta.filter((k) => item(k).feito).length;
 
-  /** Abre a versão para impressão do documento (o PDF só é gerado se baixar de lá). */
-  const abrirDoc = (doc: TipoDoc, oficina?: string | null) => router.push(linkImpressao(corte.id, doc, oficina));
+  /** Abre a versão para impressão do documento (o PDF só é gerado se baixar de lá); sem lote, o que está escolhido. */
+  const abrirDoc = (doc: TipoDoc, oficina?: string | null) => router.push(linkImpressao(corte.id, doc, oficina !== undefined ? oficina : lote));
+
+  // ---------- lotes: data de envio de cada oficina
+  const lotesReais = docs.lotes.filter((l) => l.oficina_id);
+  const envioLote = (of: string) => corteLotes.find((l) => l.corte_id === corte.id && l.oficina_id === of)?.data_enviado ?? null;
+  async function salvarEnvioLote(of: string, data: string) {
+    const r = data
+      ? await supabase.from('corte_lotes').upsert({ corte_id: corte.id, oficina_id: of, data_enviado: data })
+      : await supabase.from('corte_lotes').delete().eq('corte_id', corte.id).eq('oficina_id', of);
+    if (r.error) {
+      avisar(/corte_lotes/.test(r.error.message ?? '') ? 'Para guardar a data de cada lote, rode antes o arquivo supabase/lotes.sql no Supabase.' : mensagemErro(r.error), 'erro');
+      return;
+    }
+    await recarregar(['corte_lotes']);
+    avisar(data ? `Envio do lote em ${dataBR(data)}.` : 'O lote volta a usar a data do corte.');
+  }
 
   // ---------- status e exclusão
   const abrirStatus = (status: StatusCorte) => setModalStatus({
@@ -179,12 +230,17 @@ export default function CortePage() {
   }
 
   const prox = PROXIMO[corte.status];
+  // retorno do que está na tela (o corte inteiro ou só o lote)
+  const retornoVisto = calc.retorno ? cms.reduce((acc, m) => {
+    for (const [e, r] of Object.values(calc.retorno!.detalhe.get(m.modelo_id) ?? {})) { acc.esperado += e; acc.recebido += r; }
+    return acc;
+  }, { esperado: 0, recebido: 0 }) : null;
   const pagamentoCorte = entradas.filter((e) => e.corte_id === corte.id);
 
   return (
     <>
       <Cabecalho
-        titulo={corte.nome}
+        titulo={docs.nomeDoc}
         sub={<span className="flex flex-wrap items-center gap-2"><ChipStatus status={corte.status} />
           {dataBR(corte.data)}, corte: {nomeOficina(corte.cortador_id)}
           {corte.data_enviado && `, enviado em ${dataBR(corte.data_enviado)}`}</span>}
@@ -201,6 +257,20 @@ export default function CortePage() {
         ]} />
         <button className="text-sm font-semibold text-linha underline" onClick={() => abrirStatus(corte.status)}>Alterar status</button>
       </div>
+
+      {docs.lotes.length > 1 && (
+        <div className="mb-5 rounded-xl border border-borda bg-tecido px-4 py-3">
+          <p className="mb-2 text-[13px] text-linha">
+            Este corte está dividido entre oficinas. Escolha um lote para ver e imprimir só a parte dele, como um corte à parte.
+          </p>
+          <Pilulas rotulo="Lote" valor={lote === undefined ? 'todos' : loteParaParam(lote)}
+            onChange={(v) => { setLote(v === 'todos' ? undefined : loteDoParam(v)); setEditando(false); }}
+            opcoes={[{ valor: 'todos', rotulo: 'Corte inteiro' }, ...docs.lotes.map((l) => ({
+              valor: loteParaParam(l.oficina_id),
+              rotulo: <span><span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full" style={{ background: corOficina(oficinas, l.oficina_id) }} />{docs.rotuloOficina(l.oficina_id)}</span>,
+            }))]} />
+        </div>
+      )}
 
       {aba === 'resumo' && (
         <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
@@ -235,6 +305,29 @@ export default function CortePage() {
             <p className="mt-2 text-xs text-linha">Nas linhas, a grade por folha do risco. No total, as peças do corte.</p>
           </Painel>
           <div className="space-y-4">
+            {!docs.emLote && lotesReais.length > 1 && (
+              <Painel titulo="Lotes">
+                <ul className="divide-y divide-borda text-[14px]">
+                  {lotesReais.map((l) => (
+                    <li key={l.oficina_id} className="py-2">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="font-semibold">{docs.nomeDoLote(l.oficina_id)}</span>
+                        <span className="num text-linha">{num(docs.det.pecas.porOficina.get(l.oficina_id) ?? 0)} peças</span>
+                      </div>
+                      <div className="text-[13px] text-linha">{nomeOficina(l.oficina_id)}</div>
+                      <label className="mt-1.5 flex items-center gap-2 text-[13px]">
+                        <span className="shrink-0 text-linha">Enviado em</span>
+                        <input type="date" defaultValue={envioLote(l.oficina_id!) ?? ''} key={envioLote(l.oficina_id!) ?? 'corte'}
+                          onBlur={(e) => { if ((e.target.value || null) !== envioLote(l.oficina_id!)) salvarEnvioLote(l.oficina_id!, e.target.value); }}
+                          className="num h-9 min-w-0 flex-1 rounded-lg border border-borda bg-tecido px-2 focus:border-indigo focus:outline-none" />
+                      </label>
+                      {!envioLote(l.oficina_id!) && <div className="text-[12px] text-linha">Sem data própria: usa {dataBR(dataReferencia(corte))}, do corte.</div>}
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs text-linha">A data de envio de cada lote conta no retorno e na velocidade da oficina.</p>
+              </Painel>
+            )}
             <Painel titulo="Folhas por cor">
               <ul className="num divide-y divide-borda text-[14px]">
                 {ccs.map((c) => (
@@ -286,19 +379,19 @@ export default function CortePage() {
               <div className="flex flex-wrap gap-2">
                 {calc.oficinasDoCorte.length > 1 && calc.oficinasDoCorte.map((of) => (
                   <Botao key={of ?? 'x'} variante="secundario" className="h-10 px-3 text-sm" onClick={() => abrirDoc('ordem', of)}>
-                    <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: corOficina(oficinas, of) }} />{of ? nomeOficina(of) : 'Sem oficina'}
+                    <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: corOficina(oficinas, of) }} />{docs.rotuloOficina(of)}
                   </Botao>
                 ))}
-                <Botao onClick={() => abrirDoc('ordem')}><Printer size={17} />Ordem para imprimir</Botao>
+                <Botao onClick={() => abrirDoc('ordem')}><Printer size={17} />{docs.emLote ? 'Ordem do lote para imprimir' : 'Ordem para imprimir'}</Botao>
               </div>
             </div>
           </Painel>
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid gap-4 xl:grid-cols-2">
             {calc.ordem.map((o) => (
               <Painel key={o.modelo_id}
                 titulo={<span>{nomeMod(o.modelo_id)} <span className="text-sm font-medium text-linha">
                   <span className="ml-1 mr-1 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: corOficina(oficinas, o.oficina_id) }} />
-                  {o.oficina_id ? nomeOficina(o.oficina_id) : 'sem oficina'}</span></span>}
+                  {docs.rotuloOficina(o.oficina_id)}</span></span>}
                 acao={<span className="num font-display text-xl font-bold">{num(o.total)} <span className="font-sans text-xs font-medium text-linha">peças</span></span>}>
                 <div className="mb-3 flex flex-wrap gap-1.5">
                   {pecas.tamanhos.filter((t) => o.porTam[t]).map((t) => (
@@ -308,24 +401,16 @@ export default function CortePage() {
                 {o.semFicha ? (
                   <p className="text-[14px] text-ambar">Sem ficha técnica. <Link href={`/ficha?modelo=${o.modelo_id}`} className="font-semibold underline">Preencher</Link></p>
                 ) : (
-                  <table className="w-full text-[14px]">
-                    <thead><tr className="text-left text-[12px] text-linha">
-                      <th className="pb-1.5 font-semibold">Material</th><th className="pb-1.5 text-right font-semibold">Por peça</th><th className="pb-1.5 text-right font-semibold">Total</th>
-                    </tr></thead>
-                    <tbody className="num divide-y divide-borda">
-                      {o.materiais.map((m) => (
-                        <tr key={m.insumo.id}>
-                          <td className="py-1.5 pr-2">{m.insumo.nome}{m.peloRisco && <span className="ml-1.5 text-[11px] font-semibold text-caramelo">pelo risco</span>}</td>
-                          <td className="py-1.5 text-right text-linha">{porPeca(m.porPeca, m.insumo.unidade_consumo)}</td>
-                          <td className="py-1.5 text-right font-semibold">{textoConsumo(m.total, m.insumo)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  <MaterialPorCor linhas={o.materiais} cores={ccs.map((c) => ({ id: c.cor_id, nome: nomeCor(c.cor_id) }))} />
                 )}
               </Painel>
             ))}
           </div>
+          {docs.totaisOrdem().map((t) => (
+            <Painel key={t.titulo} titulo={t.titulo}>
+              <MaterialPorCor linhas={t.itens} cores={ccs.map((c) => ({ id: c.cor_id, nome: nomeCor(c.cor_id) }))} />
+            </Painel>
+          ))}
         </div>
       )}
 
@@ -339,7 +424,7 @@ export default function CortePage() {
               </div>
               <div className="flex flex-wrap gap-2">
                 <Botao variante={editando ? 'primario' : 'secundario'} onClick={() => setEditando((e) => !e)}><Pencil size={16} />{editando ? 'Concluir edição' : 'Editar quantidades'}</Botao>
-                <Botao onClick={() => abrirDoc('pedido')}><Printer size={17} />Pedido para imprimir</Botao>
+                <Botao onClick={() => abrirDoc('pedido')}><Printer size={17} />{docs.emLote ? 'Pedido do lote para imprimir' : 'Pedido para imprimir'}</Botao>
               </div>
             </div>
           </Painel>
@@ -351,7 +436,7 @@ export default function CortePage() {
             </div>
           )}
 
-          <Painel titulo="Material para comprar">
+          <Painel titulo={docs.emLote ? `Material para comprar: ${docs.nomeDoc}` : 'Material para comprar'}>
             <p className="mb-3 text-[14px] text-linha">
               {editando
                 ? 'Mude a quantidade de cada cor. O que você editar sai assim no pedido; apague o número para voltar ao calculado.'
@@ -440,12 +525,12 @@ export default function CortePage() {
       {aba === 'romaneio' && (
         <div className="space-y-4">
           <div className="flex flex-wrap gap-2">
-            <Botao onClick={() => abrirDoc('romaneio')}><Printer size={17} />Romaneio de todas as oficinas</Botao>
+            <Botao onClick={() => abrirDoc('romaneio')}><Printer size={17} />{docs.emLote ? 'Romaneio do lote' : 'Romaneio de todas as oficinas'}</Botao>
           </div>
           {calc.oficinasDoCorte.map((of) => {
             const b = docs.blocoRomaneio(of);
             return (
-              <Painel key={of ?? 'x'} titulo={<span><span className="mr-2 inline-block h-3 w-3 rounded-full align-middle" style={{ background: corOficina(oficinas, of) }} />{b.oficina}</span>}
+              <Painel key={of ?? 'x'} titulo={<span><span className="mr-2 inline-block h-3 w-3 rounded-full align-middle" style={{ background: corOficina(oficinas, of) }} />{docs.rotuloOficina(of)}</span>}
                 acao={<Botao variante="secundario" className="h-9 px-3 text-sm" onClick={() => abrirDoc('romaneio', of)}><Printer size={15} />Imprimir</Botao>}>
                 <p className="num mb-3 text-[14px] text-linha">{num(b.total)} peças, {b.modelos.length} modelos</p>
                 <div className="-mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
@@ -486,17 +571,17 @@ export default function CortePage() {
       )}
 
       {aba === 'retorno' && (
-        corte.status === 'planejado' || !calc.retorno ? (
+        corte.status === 'planejado' || !calc.retorno || !retornoVisto ? (
           <Vazio titulo="O retorno começa depois do corte">Marque o corte como cortado. As entradas de costura lançadas em Pagamentos vão abatendo daqui.</Vazio>
         ) : (
           <Painel>
             <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <span className="num font-display text-3xl font-extrabold">{num(calc.retorno.esperado - calc.retorno.recebido)}</span>
+                <span className="num font-display text-3xl font-extrabold">{num(retornoVisto.esperado - retornoVisto.recebido)}</span>
                 <span className="ml-2 text-linha">peças ainda com as oficinas</span>
               </div>
               <span className="num text-[14px] text-linha">
-                {num(calc.retorno.recebido)} de {num(calc.retorno.esperado)} voltaram ({pct(calc.retorno.esperado ? calc.retorno.recebido / calc.retorno.esperado : 0)})
+                {num(retornoVisto.recebido)} de {num(retornoVisto.esperado)} voltaram ({pct(retornoVisto.esperado ? retornoVisto.recebido / retornoVisto.esperado : 0)})
                 {calc.retorno.ultimaEntrada && `, última entrega ${dataBR(calc.retorno.ultimaEntrada)}`}
               </span>
             </div>

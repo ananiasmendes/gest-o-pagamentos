@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation';
 import type { Session } from '@supabase/supabase-js';
 import {
   LayoutDashboard, PackagePlus, ClipboardList, Wallet, ScrollText, Tags, Users, Upload, MoreHorizontal, LogOut,
-  Scissors, FilePlus2, BookOpen, Boxes, Calculator, ShoppingBag, Warehouse, Plug,
+  Scissors, FilePlus2, BookOpen, Boxes, Calculator, ShoppingBag, Warehouse, Plug, Gauge,
 } from 'lucide-react';
 import { supabase, supabaseConfigurado, LOGIN_EMAIL, mensagemErro } from '@/lib/supabase';
 import { DataProvider, useData } from '@/lib/data';
@@ -31,6 +31,7 @@ const GRUPOS: { area: 'pagamentos' | 'cortes' | 'pedidos' | 'geral'; titulo: str
     itens: [
       { href: '/cortes', rotulo: 'Cortes', icone: Scissors },
       { href: '/cortes/novo', rotulo: 'Novo corte', icone: FilePlus2 },
+      { href: '/velocidade', rotulo: 'Velocidade das oficinas', icone: Gauge },
       { href: '/ficha', rotulo: 'Ficha técnica', icone: BookOpen },
       { href: '/precificacao', rotulo: 'Precificação', icone: Calculator },
       { href: '/insumos', rotulo: 'Insumos e cores', icone: Boxes },
@@ -65,7 +66,7 @@ const AREAS = [
   { area: 'pedidos', rotulo: 'Pedidos', href: '/separacao' },
 ] as const;
 const areaDe = (path: string) =>
-  /^\/(cortes|ficha|insumos|precificacao)/.test(path) ? 'cortes' : /^\/(separacao|estoque|bling)/.test(path) ? 'pedidos' : 'pagamentos';
+  /^\/(cortes|ficha|insumos|precificacao|velocidade)/.test(path) ? 'cortes' : /^\/(separacao|estoque|bling)/.test(path) ? 'pedidos' : 'pagamentos';
 
 function Marca({ grande }: { grande?: boolean }) {
   return (

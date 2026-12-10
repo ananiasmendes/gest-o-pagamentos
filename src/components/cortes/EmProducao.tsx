@@ -3,7 +3,7 @@
 import { Fragment, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Download } from 'lucide-react';
 import { useData, corOficina } from '@/lib/data';
-import { ordenarTamanhos, pecasEmProducao } from '@/lib/cortes/calc';
+import { lotesDoCorte, nomeLote, ordenarTamanhos, pecasEmProducao } from '@/lib/cortes/calc';
 import { baixarPlanilha } from '@/lib/exportar';
 import { num, pct } from '@/lib/format';
 import { TIPOS } from '@/lib/types';
@@ -17,17 +17,22 @@ type Medida = 'falta' | 'cortado';
  * das oficinas (o retorno é abatido pelas entradas de costura).
  */
 export default function EmProducao() {
-  const { cortes, corteModelos, corteCores, entradas, oficinas, modelos, nomeOficina } = useData();
+  const { cortes, corteModelos, corteCores, corteLotes, entradas, oficinas, modelos, nomeOficina } = useData();
   const [visao, setVisao] = useState<Visao>('modelo');
   const [medida, setMedida] = useState<Medida>('falta');
   const [oficinaFiltro, setOficinaFiltro] = useState('');
   const [tipo, setTipo] = useState('');
   const [aberto, setAberto] = useState<string | null>(null);
 
-  const linhas = useMemo(() => pecasEmProducao(cortes, corteModelos, corteCores, entradas), [cortes, corteModelos, corteCores, entradas]);
+  const linhas = useMemo(() => pecasEmProducao(cortes, corteModelos, corteCores, entradas, corteLotes), [cortes, corteModelos, corteCores, entradas, corteLotes]);
   const modelo = (id: string) => modelos.find((m) => m.id === id);
   const nomeMod = (id: string) => modelo(id)?.nome ?? '—';
-  const nomeCorte = (id: string) => cortes.find((c) => c.id === id)?.nome ?? '';
+  /** Nome do corte, ou do lote quando o corte está dividido entre oficinas ("Corte 012 · Lote 1"). */
+  const nomeCorte = (id: string, oficina?: string | null) => {
+    const c = cortes.find((x) => x.id === id);
+    if (!c) return '';
+    return oficina === undefined ? c.nome : nomeLote(c.nome, lotesDoCorte(corteModelos.filter((m) => m.corte_id === id)).find((l) => l.oficina_id === oficina));
+  };
 
   const filtradas = linhas.filter((l) => (!oficinaFiltro || (l.oficina_id ?? '') === oficinaFiltro) && (!tipo || modelo(l.modelo_id)?.tipo === tipo));
   const valor = (l: (typeof linhas)[number]) => (medida === 'falta' ? l.falta : l.cortado);
@@ -45,7 +50,7 @@ export default function EmProducao() {
     const v = valor(l);
     if (v > 0) {
       a.total += v; a.porOf.set(l.oficina_id, (a.porOf.get(l.oficina_id) ?? 0) + v);
-      a.porTam[l.tam] = (a.porTam[l.tam] ?? 0) + v; a.cortes.add(l.corte_id);
+      a.porTam[l.tam] = (a.porTam[l.tam] ?? 0) + v; a.cortes.add(`${l.corte_id}|${l.oficina_id ?? ''}`);
     }
     porModelo.set(l.modelo_id, a);
   }
@@ -61,7 +66,7 @@ export default function EmProducao() {
     baixarPlanilha('em-producao.xlsx', [{
       nome: 'Em produção',
       linhas: ativas.map((l) => ({
-        Corte: nomeCorte(l.corte_id), Modelo: nomeMod(l.modelo_id), Tipo: modelo(l.modelo_id)?.tipo ?? '',
+        Corte: nomeCorte(l.corte_id, l.oficina_id), Modelo: nomeMod(l.modelo_id), Tipo: modelo(l.modelo_id)?.tipo ?? '',
         Oficina: l.oficina_id ? nomeOficina(l.oficina_id) : 'Sem oficina', Tamanho: l.tam,
         Cortado: l.cortado, Voltou: l.recebido, 'Falta voltar': l.falta,
       })),
@@ -158,7 +163,7 @@ export default function EmProducao() {
                           ))}
                         </div>
                         <div className="mt-1.5 text-linha">
-                          Cortes: {Array.from(a.cortes).map(nomeCorte).join(', ')}
+                          Cortes: {Array.from(a.cortes).map((k) => { const [c, o] = k.split('|'); return nomeCorte(c, o || null); }).join(', ')}
                         </div>
                       </td>
                     </tr>
